@@ -1,0 +1,25 @@
+{
+  "name": "api-test-agent-demo",
+  "version": "1.0.0",
+  "description": "OpenAPI 文档解析 → 测试用例生成（边界值/判定表/流程图）→ 接口执行与结果分析的演示项目",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "keywords": [
+    "openapi",
+    "testing",
+    "testcase-generation",
+    "boundary-value",
+    "decision-table"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "js-yaml": "^4.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
