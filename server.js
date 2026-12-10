@@ -136,6 +136,12 @@ async function handleApi(req, res, url) {
     catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
   }
   if (route === '/api/jobs' && req.method === 'GET') return sendJson(res, 200, { ok: true, jobs: jobManager.list() });
+  // 回读已确认快照：审计时需要证明「执行的就是当时确认的那批用例」。
+  const planRoute = route.match(/^\/api\/plans\/([a-f0-9-]+)$/);
+  if (planRoute && req.method === 'GET') {
+    const plan = jobManager.getPlan(planRoute[1]);
+    return sendJson(res, plan ? 200 : 404, plan ? { ok: true, plan } : { ok: false, error: '快照不存在或已过期' });
+  }
   if (route === '/api/jobs' && req.method === 'POST') {
     try {
       const payload = JSON.parse(await readBody(req));

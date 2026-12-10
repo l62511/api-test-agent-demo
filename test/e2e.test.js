@@ -93,6 +93,17 @@ test('确认的快照带摘要，报告可通过接口归档下载', async () =>
   assert.equal(report.confirmation.digest, plan.digest);
   assert.ok(Array.isArray(report.cases) && report.cases.length > 0);
   assert.equal(report.cases.length, job.planned);
+
+  // 快照可单独回读，且与报告里的摘要一致
+  const planRes = await fetch(`${base}/api/plans/${job.planId}`);
+  assert.equal(planRes.status, 200);
+  const { plan: readBack } = await planRes.json();
+  assert.equal(readBack.digest, plan.digest);
+  assert.equal(readBack.cases.length, job.planned);
+  assert.equal(readBack.baseUrl, plan.baseUrl);
+
+  const missing = await fetch(`${base}/api/plans/00000000-0000-0000-0000-000000000000`);
+  assert.equal(missing.status, 404);
 });
 
 test('轮询使用 from 参数只返回增量结果', async () => {
