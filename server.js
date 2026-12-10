@@ -3,14 +3,15 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const yaml = require('js-yaml');
+const YAML = require('yaml');
 
 const { normalizeSpec } = require('./lib/specParser');
 const { generateCases } = require('./lib/generator');
-const { executeCase } = require('./lib/executor');
+const { JobManager } = require('./lib/jobManager');
 const { handleMock } = require('./lib/mockApi');
 
 const PORT = Number(process.env.PORT) || 8787;
+const jobManager = new JobManager(process.env.TEST_DATA_DIR || path.join(__dirname, 'data'));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 12 * 1024 * 1024;
 
@@ -57,7 +58,8 @@ function readBody(req) {
 
 /** 自动识别 JSON / YAML 并解析 */
 function parseDocument(text) {
-  const trimmed = (text || '').trim();
+  if (typeof text !== 'string') throw new Error('文档内容必须是文本');
+  const trimmed = text.trim();
   if (!trimmed) throw new Error('文档内容为空');
 
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -66,14 +68,14 @@ function parseDocument(text) {
     } catch (e) {
       // 回退到 YAML（JSON 是 YAML 的子集）
       try {
-        return { data: yaml.load(trimmed), format: 'YAML' };
+        return { data: YAML.parse(trimmed, { maxAliasCount: 50, schema: 'core' }), format: 'YAML' };
       } catch {
         throw new Error(`JSON 解析失败：${e.message}`);
       }
     }
   }
   try {
-    return { data: yaml.load(trimmed), format: 'YAML' };
+    return { data: YAML.parse(trimmed, { maxAliasCount: 50, schema: 'core' }), format: 'YAML' };
   } catch (e) {
     throw new Error(`YAML 解析失败：${e.message}`);
   }
@@ -121,6 +123,7 @@ async function handleApi(req, res, url) {
         endpointKeys: payload.endpointKeys,
         methods: payload.methods,
         baseUrl: payload.baseUrl,
+        maxCasesPerGroup: payload.maxCasesPerGroup,
       });
       return sendJson(res, 200, { ok: true, ...result });
     } catch (e) {
@@ -128,47 +131,38 @@ async function handleApi(req, res, url) {
     }
   }
 
-  if (route === '/api/run' && req.method === 'POST') {
-    const raw = await readBody(req);
-    let payload;
+  if (route === '/api/plans' && req.method === 'POST') {
+    try { return sendJson(res, 201, { ok: true, plan: jobManager.approve(JSON.parse(await readBody(req))) }); }
+    catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
+  }
+  if (route === '/api/jobs' && req.method === 'GET') return sendJson(res, 200, { ok: true, jobs: jobManager.list() });
+  if (route === '/api/jobs' && req.method === 'POST') {
     try {
-      payload = JSON.parse(raw || '{}');
-    } catch {
-      return sendJson(res, 400, { ok: false, error: '请求体不是合法 JSON' });
+      const payload = JSON.parse(await readBody(req));
+      return sendJson(res, 202, { ok: true, job: jobManager.start(payload.planId, payload) });
+    } catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
+  }
+  const jobRoute = route.match(/^\/api\/jobs\/([a-f0-9-]+)(?:\/(stop|report))?$/);
+  if (jobRoute) {
+    const [, id, action] = jobRoute;
+    if (action === 'stop' && req.method === 'POST') {
+      const job = jobManager.stop(id);
+      return sendJson(res, job ? 200 : 404, job ? { ok: true, job } : { ok: false, error: '任务不存在' });
     }
-    try {
-      if (!payload.testCase) throw new Error('缺少 testCase');
-      const result = await executeCase({
-        baseUrl: payload.baseUrl,
-        token: payload.token,
-        testCase: payload.testCase,
-        timeoutMs: Number(payload.timeoutMs) || 15000,
-      });
-      return sendJson(res, 200, { ok: true, result });
-    } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message });
+    if (req.method === 'GET') {
+      if (action === 'report') {
+        const report = jobManager.report(id);
+        if (!report) return sendJson(res, 404, { ok: false, error: '任务不存在' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="test-report-${id}.json"`, 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify(report, null, 2));
+      }
+      // 轮询时可用 ?from=N 只取新增结果，避免每次传回整份执行记录。
+      const job = jobManager.get(id, Math.max(0, Number(url.searchParams.get('from')) || 0));
+      return sendJson(res, job ? 200 : 404, job ? { ok: true, job } : { ok: false, error: '任务不存在' });
     }
   }
-
-  if (route === '/api/export' && req.method === 'POST') {
-    const raw = await readBody(req);
-    try {
-      const payload = JSON.parse(raw || '{}');
-      const report = {
-        generatedAt: new Date().toISOString(),
-        specTitle: payload.specTitle || '',
-        baseUrl: payload.baseUrl || '',
-        summary: payload.summary || {},
-        results: payload.results || [],
-      };
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="test-report.json"',
-      });
-      return res.end(JSON.stringify(report, null, 2));
-    } catch {
-      return sendJson(res, 400, { ok: false, error: '导出失败' });
-    }
+  if (route === '/api/run') {
+    return sendJson(res, 410, { ok: false, error: '该接口已下线：请先 POST /api/plans 确认用例快照，再 POST /api/jobs 创建执行任务' });
   }
 
   return sendJson(res, 404, { ok: false, error: `未知接口 ${req.method} ${route}` });
@@ -199,8 +193,8 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
       return;
@@ -216,10 +210,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+if (require.main === module) server.listen(PORT, '127.0.0.1', () => {
   console.log('');
   console.log('  API 智能测试平台 Demo 已启动');
   console.log(`  控制台   http://localhost:${PORT}`);
   console.log(`  Mock API http://localhost:${PORT}/mock/v1`);
   console.log('');
 });
+
+module.exports = { server, parseDocument, jobManager };

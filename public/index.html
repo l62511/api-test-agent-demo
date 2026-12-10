@@ -124,9 +124,11 @@
       <div class="panel-head">
         <div>
           <h2>确认测试用例</h2>
-          <p class="sub">系统按测试设计方法生成用例，你可以逐条检查、勾选或取消后再执行。</p>
+          <p class="sub">系统按测试设计方法生成用例。你可以逐条检查、编辑期望结果与请求体、取消勾选，确认后再执行。</p>
         </div>
       </div>
+
+      <div class="warn-list hidden" id="genWarnings"></div>
 
       <div class="toolbar">
         <div class="filters" id="caseFilters"></div>
@@ -141,7 +143,7 @@
 
       <div class="panel-foot">
         <div class="hint" id="runTargetHint"></div>
-        <button class="btn primary" id="btnRun">执行用例</button>
+        <button class="btn primary" id="btnRun">确认并执行</button>
       </div>
     </section>
 
@@ -151,9 +153,11 @@
         <div>
           <h2>执行与结果</h2>
           <p class="sub" id="runSub">—</p>
+          <p class="digest" id="runDigest"></p>
         </div>
         <div class="panel-head-actions">
-          <button class="btn ghost" id="btnRerun">重新执行</button>
+          <button class="btn ghost hidden" id="btnStop">停止执行</button>
+          <button class="btn ghost" id="btnRerun" disabled>复跑失败用例</button>
           <button class="btn ghost" id="btnExport">导出报告</button>
         </div>
       </div>
@@ -165,11 +169,16 @@
 
       <div class="summary" id="summary"></div>
 
+      <div class="result-toolbar">
+        <label class="switch"><input type="checkbox" id="failedOnly" /> 只看失败</label>
+        <span class="hint">点击任意行可展开请求详情与断言行</span>
+      </div>
+
       <div class="result-table-wrap">
         <table class="result-table">
           <thead>
             <tr>
-              <th style="width:74px">编号</th>
+              <th style="width:88px">编号</th>
               <th>用例</th>
               <th style="width:104px">设计方法</th>
               <th style="width:120px">预期 / 实际</th>
@@ -179,7 +188,7 @@
           </thead>
           <tbody id="resultBody"></tbody>
         </table>
-        <div class="empty" id="resultEmpty">尚未执行，点击下方按钮开始执行已选用例。</div>
+        <div class="empty" id="resultEmpty">尚未执行。回到上一步确认用例后，点击「确认并执行」。</div>
       </div>
     </section>
   </main>

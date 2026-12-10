@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test test/unit.test.js test/e2e.test.js",
+    "ui-check": "node scripts/ui-check.js"
   },
   "keywords": [
     "openapi",
@@ -17,7 +19,11 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "js-yaml": "^4.1.0"
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "js-yaml": "^4.1.0",
+    "randexp": "^0.5.3",
+    "yaml": "^2.9.1"
   },
   "engines": {
     "node": ">=18"
