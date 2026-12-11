@@ -73,12 +73,12 @@ class ReviewCase(CaseCandidate):
 class AIGenerateRequest(StrictModel):
     requirement: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
     endpoints: list[EndpointInfo] = Field(min_length=1, max_length=100)
-    analysis_result: AnalysisResponse
+    analysis_result: AnalysisResponse | None = None
 
     @model_validator(mode="after")
     def check_analysis_scope(self):
         known = {f"{ep.method.upper()} {ep.path}" for ep in self.endpoints}
-        if any(key not in known for key in self.analysis_result.key_endpoints):
+        if self.analysis_result is not None and any(key not in known for key in self.analysis_result.key_endpoints):
             raise ValueError("analysis_result.key_endpoints must belong to endpoints")
         if len(known) != len(self.endpoints):
             raise ValueError("duplicate endpoint definitions")
@@ -113,6 +113,8 @@ class AIGenerateResponse(StrictModel):
     ai_cases: list[ReviewCase]
     merged_cases: list[ReviewCase]
     validation_summary: ValidationSummary
+    analysis_result: AnalysisResponse
+    analysis_source: Literal["generated", "provided"]
     execution_mode: Literal["backend_controlled"] = "backend_controlled"
 
 

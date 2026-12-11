@@ -132,7 +132,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 
 ## V1-02：AI 智能测试用例生成
 
-新增 `POST /api/test-cases/ai-generate`，原 `/api/test-cases/generate` 的行为和响应格式保持不变。调用步骤：先上传文档获取 `endpoints`，再调用需求分析接口获取六项分析，最后将两者与原始需求一并提交。
+新增 `POST /api/test-cases/ai-generate`，原 `/api/test-cases/generate` 的行为和响应格式保持不变。上传文档获取 `endpoints` 后，提交接口信息和原始需求即可完成自动需求分析与用例生成；也可以复用先前需求分析接口返回的结果。
 
 请求字段：
 
@@ -140,7 +140,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 | --- | --- |
 | `requirement` | 原始需求，1–12000 字符 |
 | `endpoints` | 已解析的 OpenAPI 接口列表，1–100 个；方法和路径不得重复 |
-| `analysis_result` | `/api/requirements/analyze` 返回的完整六项分析；重点接口须属于本次 endpoints |
+| `analysis_result` | 可选；省略或传 null 时自动分析。传入完整六项分析时直接复用，重点接口须属于本次 endpoints |
 
 完整请求示例在 [examples/ai_generate_request.json](examples/ai_generate_request.json)，也可以在 `/docs` 中直接调用。PowerShell 示例（服务已启动）：
 
@@ -148,6 +148,16 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 Invoke-RestMethod -Uri http://127.0.0.1:8000/api/test-cases/ai-generate `
     -Method Post -ContentType 'application/json; charset=utf-8' `
     -Body ([System.IO.File]::ReadAllBytes((Resolve-Path examples/ai_generate_request.json)))
+```
+
+验证自动分析时，可从上述示例删除 `analysis_result` 后提交；真实模型会依次完成分析和候选生成：
+
+```powershell
+$request = Get-Content examples/ai_generate_request.json -Raw -Encoding utf8 | ConvertFrom-Json
+$request.PSObject.Properties.Remove('analysis_result')
+$body = [System.Text.Encoding]::UTF8.GetBytes(($request | ConvertTo-Json -Depth 100))
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/test-cases/ai-generate `
+    -Method Post -ContentType 'application/json; charset=utf-8' -Body $body
 ```
 
 响应字段：
@@ -159,6 +169,8 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/test-cases/ai-generate `
 | `merged_cases` | 规则和 AI 用例去重后最终供审核的列表 |
 | `validation_summary` | 收到/接受/拒绝/合并数量、被拒用例及逐条原因、规则采样警告 |
 | `execution_mode` | 固定 `backend_controlled`，由后端依次显式调用工具，不启动 Agent 循环 |
+| `analysis_result` | 本次生成实际采用的六项需求分析结果 |
+| `analysis_source` | `generated` 表示自动分析，`provided` 表示复用请求中的分析 |
 
 每条用例具有 `case_id`、`name`、`method`、`path`、`test_type`、`scenario`、`test_data`、`expected_result`、`priority`、`design_basis`、`source`。类型支持“冒烟测试、边界值测试、等价类测试、异常场景测试、业务流程测试、鉴权测试”；优先级为 P0–P3；来源为 rule 或 llm，由服务端赋值，模型不能自称 rule。
 
@@ -194,9 +206,11 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/test-cases/ai-generate `
 | `validate_test_cases` | cases 候选列表、endpoints | accepted、rejected（含逐条原因） |
 | `deduplicate_test_cases` | cases（已校验 ReviewCase 列表） | cases、duplicates_merged |
 
-正常生成流程显式调用查询 → 规则生成 → 模型生成 → 校验 → 去重，使用同一批纯 Python 业务函数。模型是否支持工具选择不影响这条流程。没有 MCP 客户端、MCP 服务端或工具自动选择循环。
+业务服务显式调用查询工具 → 需求分析（未提供时）→ 规则生成工具 → 模型候选生成 → 校验工具 → 去重工具。查询结果传入需求分析和后续工具，规则输出作为模型基准，校验通过的 AI 用例与规则用例一并传入去重工具，最终工具输出用于响应。未提供分析结果时调用模型两次，复用分析结果时调用一次；分析失败会停止后续步骤。模型是否支持原生工具选择不影响这条受控流程。
 
-使用 `scripts/check_model_capabilities.py --model <模型ID>` 可单独验证真实模型，脚本只在手动运行时访问服务。本次 DeepSeek 原生 tool_calls 及完整生成链路验证记录见 [docs/V1-02-verification.md](docs/V1-02-verification.md)。当前本地默认模型 Agents-A1 本次探测超时；如需复现已验证的 DeepSeek，请在本地 `.env` 设置 `LLM_MODEL=deepseek-v4.1-flash-1017`，不改密钥管理方式。
+`tests/test_generation_integration.py` 通过真实 FastAPI 上传、分析和生成路由及四个真实工具验证完整流程，仅替换模型响应；检查各步骤实际输入输出传递、复用分析、无效模型输出、错误接口、重复合并，以及原生 Tool Calling 不支持时的受控执行。
+
+使用 `scripts/check_model_capabilities.py --model <模型ID>` 可单独验证真实模型，脚本只在手动运行时访问服务。DeepSeek 原生 tool_calls 及完整生成链路验证记录见 [docs/V1-02-verification.md](docs/V1-02-verification.md)。2026-12-11 重试后，本地默认模型 `Agents-A1` 普通对话及自动需求分析、候选生成完整链路均成功（HTTP 200）；DeepSeek 普通对话及原生工具调用也取得成功，但仍有间歇失败记录。验证使用原本地配置，没有修改密钥或默认模型。
 
 ### 新模块和限制
 
