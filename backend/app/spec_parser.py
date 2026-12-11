@@ -30,11 +30,13 @@ def parse_spec(document: Any) -> ParseResponse:
             body = operation.get("requestBody")
             if isinstance(body, dict):
                 content = body.get("content") or {}
-                media = content.get("application/json") or next(iter(content.values()), {})
-                request_body = {"required": bool(body.get("required", False)), "media_type": next(iter(content), ""), "schema": media.get("schema") or {}}
+                media_type = "application/json" if "application/json" in content else next(iter(content), "")
+                media = content.get(media_type) or {}
+                request_body = {"required": bool(body.get("required", False)), "media_type": media_type, "schema": media.get("schema") or {}}
             else:
                 request_body = None
-            endpoints.append(EndpointInfo(path=path, method=method.upper(), summary=operation.get("summary", ""), parameters=parameters, request_body=request_body))
+            security = operation.get("security", document.get("security")) or []
+            endpoints.append(EndpointInfo(path=path, method=method.upper(), summary=operation.get("summary", ""), parameters=parameters, request_body=request_body, responses={str(code): response for code, response in (operation.get("responses") or {}).items()}, security_required=bool(security) and all(bool(group) for group in security)))
     if not endpoints:
         raise ValueError("文档中没有可解析的 HTTP 接口")
     info = document.get("info") or {}

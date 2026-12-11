@@ -16,6 +16,8 @@ class EndpointInfo(BaseModel):
     summary: str = ""
     parameters: list[ParameterInfo] = Field(default_factory=list)
     request_body: dict[str, Any] | None = None
+    responses: dict[str, Any] = Field(default_factory=dict)
+    security_required: bool = False
 
 
 class ParseResponse(BaseModel):

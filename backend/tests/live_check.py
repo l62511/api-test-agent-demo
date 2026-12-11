@@ -109,8 +109,9 @@ def main() -> int:
         check(f"静态资源 {asset.rsplit('/', 1)[-1]} 可访问", r.status_code == 200, f"{r.status_code}, {len(r.content):,} bytes")
     spec = client.get("/openapi.json")
     paths = list(spec.json().get("paths", {})) if spec.status_code == 200 else []
-    # /docs 用 include_in_schema=False 挂载，所以清单里正好是 3 个业务接口
-    check("GET /openapi.json 返回自身接口清单", spec.status_code == 200 and paths == ["/health", "/api/specs/parse", "/api/test-cases/generate"], f"{spec.status_code}, paths={paths}")
+    # 新功能会追加路由，保留对原有三个接口的回归检查，不依赖顺序。
+    required = {"/health", "/api/specs/parse", "/api/test-cases/generate"}
+    check("GET /openapi.json 返回自身接口清单", spec.status_code == 200 and required.issubset(paths), f"{spec.status_code}, paths={paths}")
 
     print("\n=== 1. GET /health ===")
     t0 = time.perf_counter()

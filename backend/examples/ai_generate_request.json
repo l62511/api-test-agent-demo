@@ -1,0 +1,29 @@
+{
+  "requirement": "验证订单创建的必填参数和数量边界，补充重复提交场景；未知业务行为标注待确认。",
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/orders",
+      "summary": "创建订单",
+      "parameters": [],
+      "request_body": {
+        "required": true,
+        "media_type": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["quantity"],
+          "properties": {"quantity": {"type": "integer", "minimum": 1, "maximum": 5}}
+        }
+      },
+      "responses": {"201": {"description": "Created"}, "400": {"description": "Bad request"}}
+    }
+  ],
+  "analysis_result": {
+    "test_objectives": ["验证订单创建参数约束"],
+    "test_scope": ["POST /orders"],
+    "key_endpoints": ["POST /orders"],
+    "test_scenarios": ["缺失必填、数量边界和重复提交"],
+    "key_risks": ["重复提交的幂等规则待确认"],
+    "test_strategies": ["规则生成基准，模型补充业务场景"]
+  }
+}

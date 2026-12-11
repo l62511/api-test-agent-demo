@@ -23,6 +23,7 @@ uvicorn app.main:app --reload
 - `GET /health`：健康检查。
 - `POST /api/specs/parse`：以 multipart 字段 `file` 上传 `.json` 或 YAML 文件，返回标题、版本及接口路径、方法、参数和请求体。
 - `POST /api/test-cases/generate`：传入解析接口返回的 `endpoints`，生成规则式冒烟用例。
+- `POST /api/test-cases/ai-generate`：结合需求、接口信息和需求分析结果，生成并校验规则与 AI 用例，详见下文 V1-02。
 
 ```powershell
 Invoke-RestMethod -Uri http://127.0.0.1:8000/api/specs/parse -Method Post -Form @{ file = Get-Item .\sample.yaml }
@@ -128,3 +129,87 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 原有 `tests/test_api.py` 验证健康检查、文档解析和规则生成；`tests/test_analysis.py` 使用 LangChain Fake ChatModel、异步 Mock 和 HTTP MockTransport，覆盖连通性、正常分析、非法结构、输入校验、环境配置优先级、初始化失败、服务错误、超时及 OpenAI 兼容协议的请求构造。自动化测试不需要真实 API Key，也不会访问真实模型服务。
 
 当前完成的是 Mock 协议验证；真实供应商的模型可用性和输出质量需在填写 `LLM_MODEL` 后单独联调。Pydantic 校验保证字段结构，不保证模型分析在语义上完全正确。
+
+## V1-02：AI 智能测试用例生成
+
+新增 `POST /api/test-cases/ai-generate`，原 `/api/test-cases/generate` 的行为和响应格式保持不变。调用步骤：先上传文档获取 `endpoints`，再调用需求分析接口获取六项分析，最后将两者与原始需求一并提交。
+
+请求字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `requirement` | 原始需求，1–12000 字符 |
+| `endpoints` | 已解析的 OpenAPI 接口列表，1–100 个；方法和路径不得重复 |
+| `analysis_result` | `/api/requirements/analyze` 返回的完整六项分析；重点接口须属于本次 endpoints |
+
+完整请求示例在 [examples/ai_generate_request.json](examples/ai_generate_request.json)，也可以在 `/docs` 中直接调用。PowerShell 示例（服务已启动）：
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/test-cases/ai-generate `
+    -Method Post -ContentType 'application/json; charset=utf-8' `
+    -Body ([System.IO.File]::ReadAllBytes((Resolve-Path examples/ai_generate_request.json)))
+```
+
+响应字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `rule_cases` | 通过 Schema 校验的规则基准，包括冒烟、缺必填、边界和类型错误；文档要求鉴权时会补充鉴权场景 |
+| `ai_cases` | 模型候选中已通过结构及文档检查的用例，仍待人工审核 |
+| `merged_cases` | 规则和 AI 用例去重后最终供审核的列表 |
+| `validation_summary` | 收到/接受/拒绝/合并数量、被拒用例及逐条原因、规则采样警告 |
+| `execution_mode` | 固定 `backend_controlled`，由后端依次显式调用工具，不启动 Agent 循环 |
+
+每条用例具有 `case_id`、`name`、`method`、`path`、`test_type`、`scenario`、`test_data`、`expected_result`、`priority`、`design_basis`、`source`。类型支持“冒烟测试、边界值测试、等价类测试、异常场景测试、业务流程测试、鉴权测试”；优先级为 P0–P3；来源为 rule 或 llm，由服务端赋值，模型不能自称 rule。
+
+数据按 `path/query/headers/cookies/body` 分位置保存；规则 ID 由内容稳定生成。`sources` 和 `merged_from` 保留被合并的来源及用例 ID。只有请求数据、意图、流程步骤和预期一致才合并；预期不同的用例分别保留。
+
+### 负向测试与人工审核
+
+故意非法的测试数据通过 `intent: invalid` 和 `expected_violations` 描述，程序实际计算 Schema 违规项并与声明逐项对比。例如 quantity 最小值为 1 时：
+
+```json
+{
+  "intent": "invalid",
+  "expected_violations": [
+    {"location": "body", "field": "/quantity", "constraint": "minimum"}
+  ]
+}
+```
+
+`field` 是相对该位置的 JSON Pointer。正向用例 `intent: valid` 不得带违规项。无意的数据类型错误、未知参数、位置错误、额外违规或虚假的负向声明会被拒绝；不会因为类型为“异常场景测试”就绕过校验。流程 `steps` 为有序请求数组，逐步校验方法、路径和数据；本阶段仅支持静态有效步骤，不支持执行后提取变量。
+
+所有 LLM 业务预期须含“待确认”，其 `needs_confirmation` 始终为 true。`expected_status_codes` 可引用文档声明的 responses 状态码，但状态码本身不足以证明业务语义。未知接口、未知字段或未声明的确定性状态码不会进入审核列表。拒绝项保留在 `validation_summary.rejected_cases` 中，不会混进 `merged_cases`。
+
+整个模型输出不是完整 JSON 时返回 502；JSON 外壳正确而个别用例不合格时，返回 200，逐条隔离并记录原因，其余合格用例继续进入审核。配置缺失、调用失败和超时继续采用现有 503/502/504 和 `detail` 错误格式。
+
+### LangChain Tools
+
+`app/tools.py` 的四个 `@tool` 均有 Pydantic args_schema 和 JSON 可序列化返回值，可直接 `tool.invoke(arguments)`：
+
+| 名称 | 参数 | 返回 |
+| --- | --- | --- |
+| `query_openapi_endpoints` | endpoints，method/path 可选过滤 | endpoints |
+| `generate_rule_cases` | endpoints | accepted、rejected、warnings |
+| `validate_test_cases` | cases 候选列表、endpoints | accepted、rejected（含逐条原因） |
+| `deduplicate_test_cases` | cases（已校验 ReviewCase 列表） | cases、duplicates_merged |
+
+正常生成流程显式调用查询 → 规则生成 → 模型生成 → 校验 → 去重，使用同一批纯 Python 业务函数。模型是否支持工具选择不影响这条流程。没有 MCP 客户端、MCP 服务端或工具自动选择循环。
+
+使用 `scripts/check_model_capabilities.py --model <模型ID>` 可单独验证真实模型，脚本只在手动运行时访问服务。本次 DeepSeek 原生 tool_calls 及完整生成链路验证记录见 [docs/V1-02-verification.md](docs/V1-02-verification.md)。当前本地默认模型 Agents-A1 本次探测超时；如需复现已验证的 DeepSeek，请在本地 `.env` 设置 `LLM_MODEL=deepseek-v4.1-flash-1017`，不改密钥管理方式。
+
+### 新模块和限制
+
+- `test_case_generation.py`：共享的用例、请求、响应、失败原因及工具参数模型。
+- `case_schema.py`：Schema 规范化、确定性采样与 JSON Schema 校验。新增 jsonschema 是为了校验嵌套字段、类型、范围、长度、数组、格式等实际约束。
+- `rule_case_generation.py`：复用旧 generate_cases 的基准，在独立适配层扩充边界、缺必填、类型和鉴权用例；旧规则接口无需改写。
+- `case_validator.py`：校验接口、参数位置、嵌套字段、Schema 与负向意图；分离失败项并合并重复来源。
+- `test_case_service.py`：组织受控工具与模型调用，不直接执行被测 HTTP 请求。
+- `case_routes.py`：新增路由及脱敏错误处理，main.py 只挂载路由。
+- `tool_capabilities.py`：独立检测 bind_tools/native tool_calls，不将普通对话伪装为工具调用。
+
+当前仅支持 JSON 请求体。引用和组合 Schema（如 `$ref`、oneOf、allOf）、无法采样的 pattern 或过大数据会报告跳过/拒绝，不能将其当成已覆盖；解析器继续保留原有 `$ref` 行为。规则展开最多每接口 30 条、总计 500 条；超出会返回警告。响应信息和 security_required 是解析结果的新增可选元数据，旧请求不包含它们也继续有效。
+
+请求体中的 null 目前按缺失请求体处理；鉴权用例不注入任何真实凭证，须人工确认环境中未由其他层补充鉴权。自然语言场景是否合理、用户业务规则是否真实仍需人工判断。结构化校验及来源标识不等于正式批准，也没有真实接口执行功能。
+
+下一阶段 MCP 建议：把现有四个工具的 Pydantic 输入输出作为边界，用薄适配器映射到 MCP tool schema，复用纯函数并补充 MCP 协议集成测试；在此之前继续使用当前受控调用，无需先引入多 Agent 或新的存储依赖。

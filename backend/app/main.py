@@ -8,11 +8,13 @@ from fastapi.staticfiles import StaticFiles
 
 from .generator import generate_cases
 from .analysis import router as analysis_router
+from .case_routes import router as case_router
 from .models import GenerateRequest, GenerateResponse, ParseResponse
 from .spec_parser import parse_spec
 
 app = FastAPI(title="API 智能测试平台后端", version="0.1.0", docs_url=None)
 app.include_router(analysis_router)
+app.include_router(case_router)
 
 # /docs 默认从 cdn.jsdelivr.net 拉 Swagger UI 资源，内网或受限网络下整页会白屏。
 # 这里改为挂载随项目附带的静态资源（app/static/swagger），彻底不依赖外网。
