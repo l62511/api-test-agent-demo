@@ -54,9 +54,19 @@ Copy-Item .env.example .env
 
 模型通过 `langchain-openai` 的 `ChatOpenAI` 实现 `BaseChatModel` 接口，使用 Chat Completions API。只需要服务返回文本 JSON，不要求支持工具调用或供应商原生 JSON Schema。当前禁用自动重试，防止一次请求重复调用。返回内容须是完整 JSON，Markdown 围栏、截断 JSON、字段缺失、错误类型、空列表或空文本均拒绝；不会自动修复或把原始模型响应透传给前端。
 
+## 模型连通性
+
+`POST /api/llm/connectivity` 会向已配置模型发送固定的简短中文探测消息，成功时返回模型原文：
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/llm/connectivity -Method Post
+```
+
+未配置模型返回 503；调用失败返回 502；超时返回 504。接口错误和日志不会包含密钥或供应商原始异常信息。
+
 ## 测试需求分析
 
-`POST /api/requirements/analyze` 接收需求及 `/api/specs/parse` 已返回的 `endpoints`。响应的四个字段均为非空字符串列表：`test_objectives`、`test_scope`、`key_risks`、`test_strategies`。
+`POST /api/requirements/analyze` 接收需求及 `/api/specs/parse` 已返回的 `endpoints`。响应包含六个非空字符串列表：`test_objectives`、`test_scope`、`key_endpoints`、`test_scenarios`、`key_risks`、`test_strategies`。服务端会核对 `key_endpoints` 的方法和路径必须来自请求提供的 OpenAPI 接口。
 
 ```powershell
 $payload = @{
@@ -80,6 +90,8 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 {
   "test_objectives": ["验证订单创建的参数校验"],
   "test_scope": ["POST /orders"],
+  "key_endpoints": ["POST /orders"],
+  "test_scenarios": ["缺少必填字段时拒绝请求，具体状态码待确认"],
   "key_risks": ["重复提交的预期行为需进一步确认"],
   "test_strategies": ["覆盖正常参数、必填字段缺失及重复提交场景"]
 }
@@ -89,7 +101,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 
 | HTTP 状态 | 含义 |
 | --- | --- |
-| 200 | 模型输出通过 Pydantic 校验 |
+| 200 | 模型输出通过 Pydantic 校验，重点接口也都能在输入文档中找到 |
 | 422 | 请求参数校验失败 |
 | 503 | 模型配置缺失、无效或初始化失败 |
 | 502 | 供应商调用失败，或模型输出未通过结构化校验 |
@@ -113,6 +125,6 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/api/requirements/analyze `
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-原有 `tests/test_api.py` 验证健康检查、文档解析和规则生成；`tests/test_analysis.py` 使用 LangChain Fake ChatModel、异步 Mock 和 HTTP MockTransport，覆盖正常分析、非法结构、输入校验、环境配置优先级、初始化失败、服务错误、超时及 OpenAI 兼容协议的请求构造。自动化测试不需要真实 API Key，也不会访问真实模型服务。
+原有 `tests/test_api.py` 验证健康检查、文档解析和规则生成；`tests/test_analysis.py` 使用 LangChain Fake ChatModel、异步 Mock 和 HTTP MockTransport，覆盖连通性、正常分析、非法结构、输入校验、环境配置优先级、初始化失败、服务错误、超时及 OpenAI 兼容协议的请求构造。自动化测试不需要真实 API Key，也不会访问真实模型服务。
 
 当前完成的是 Mock 协议验证；真实供应商的模型可用性和输出质量需在填写 `LLM_MODEL` 后单独联调。Pydantic 校验保证字段结构，不保证模型分析在语义上完全正确。

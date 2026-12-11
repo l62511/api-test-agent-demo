@@ -24,6 +24,8 @@ PAYLOAD = {
 OUTPUT = {
     "test_objectives": ["验证创建订单时的参数校验"],
     "test_scope": ["POST /orders"],
+    "key_endpoints": ["POST /orders"],
+    "test_scenarios": ["缺少必填字段时应拒绝请求，具体状态码待确认"],
     "key_risks": ["重复提交处理规则待确认"],
     "test_strategies": ["覆盖合法参数、缺失必填字段和重复提交"],
 }
@@ -67,6 +69,31 @@ def test_analysis_success_and_prompt_content():
     assert "/orders" in messages[1].content
 
 
+def test_connectivity_returns_mock_model_answer():
+    model = AsyncMock(spec=BaseChatModel)
+    model.ainvoke.return_value = AIMessage(content="模型连接正常。")
+    app.dependency_overrides[analysis_service] = lambda: LLMService(model)
+    with TestClient(app) as client:
+        response = client.post("/api/llm/connectivity")
+    assert response.status_code == 200
+    assert response.json() == {"answer": "模型连接正常。"}
+    assert "请用中文" in model.ainvoke.call_args.args[0][0].content
+
+
+def test_connectivity_missing_configuration_and_provider_failure():
+    with TestClient(app) as client:
+        missing = client.post("/api/llm/connectivity")
+        assert missing.status_code == 503
+        assert client.post("/api/llm/connectivity").json() == missing.json()
+    model = AsyncMock(spec=BaseChatModel)
+    model.ainvoke.side_effect = RuntimeError("do not leak provider details")
+    app.dependency_overrides[analysis_service] = lambda: LLMService(model)
+    with TestClient(app) as client:
+        failed = client.post("/api/llm/connectivity")
+    assert failed.status_code == 502
+    assert "do not leak" not in failed.text
+
+
 @pytest.mark.parametrize("content", [
     "not json", '{"test_objectives": ["truncated"]',
     "{}", json.dumps({**OUTPUT, "key_risks": "wrong type"}),
@@ -83,6 +110,15 @@ def test_invalid_model_output_is_rejected(content):
     assert response.status_code == 502
     assert "结构化校验" in response.json()["detail"]
     assert content not in response.json()["detail"]
+
+
+def test_analysis_rejects_endpoint_not_present_in_openapi():
+    invalid = {**OUTPUT, "key_endpoints": ["DELETE /admin"]}
+    use_fake(json.dumps(invalid))
+    with TestClient(app) as client:
+        response = client.post("/api/requirements/analyze", json=PAYLOAD)
+    assert response.status_code == 502
+    assert "文档中不存在" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("payload", [
